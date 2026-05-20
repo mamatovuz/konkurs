@@ -185,7 +185,7 @@ def join_url():
 
 def menu_kb(admin=False):
     keyboard = [
-        [KeyboardButton(text="To'lov qilish"), KeyboardButton(text="To'lovni tekshirish")],
+        [KeyboardButton(text="💳 Ovoz sotib olish"), KeyboardButton(text="✅ To'lovni tekshirish")],
         [KeyboardButton(text="🔗 Mening havolam"), KeyboardButton(text="👥 Referallarim")],
         [KeyboardButton(text="🎁 Sovg'a"), KeyboardButton(text="🏆 Reyting")],
         [KeyboardButton(text="ℹ️ Qoidalar")],
@@ -201,7 +201,7 @@ def menu_kb(admin=False):
 
 def menu_inline_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="To'lov qilish", callback_data="buy_vote")],
+        [InlineKeyboardButton(text="💳 Ovoz sotib olish", callback_data="buy_vote")],
         [
             InlineKeyboardButton(text="🔗 Mening havolam", callback_data="my_link"),
             InlineKeyboardButton(text="👥 Referallarim", callback_data="my_refs"),
@@ -224,8 +224,8 @@ def sub_kb():
 def admin_kb():
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="To'lov narxi"), KeyboardButton(text="Balans")],
-            [KeyboardButton(text="Qo'lda ovoz qo'shish")],
+            [KeyboardButton(text="💳 To'lov narxi"), KeyboardButton(text="💰 Balans")],
+            [KeyboardButton(text="➕ Qo'lda ovoz qo'shish")],
             [KeyboardButton(text="📢 Majburiy kanal"), KeyboardButton(text="🎁 Sovg'a joylash")],
             [KeyboardButton(text="⏸ Status/Pauza"), KeyboardButton(text="✍️ Qo'lda g'olib")],
             [KeyboardButton(text="🔎 User qidirish"), KeyboardButton(text="📝 Post generator")],
@@ -413,8 +413,8 @@ def find_payment(cheque_id=None, order_id=None):
 
 def payment_kb(payment):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="To'lov sahifasiga o'tish", url=payment["payment_url"])],
-        [InlineKeyboardButton(text="To'lovni tekshirish", callback_data=f"check_pay:{payment['cheque_id']}")],
+        [InlineKeyboardButton(text="💳 To'lov sahifasiga o'tish", url=payment["payment_url"])],
+        [InlineKeyboardButton(text="✅ To'lovni tekshirish", callback_data=f"check_pay:{payment['cheque_id']}")],
     ])
 
 
@@ -422,7 +422,11 @@ async def tspay_create_transaction(user_id):
     s = settings()
     merchant_id = (s.get("merchant_id") or os.getenv("TSPAY_MERCHANT_ID", "")).strip()
     if not merchant_id:
-        return None, "TSPAY_MERCHANT_ID sozlanmagan. Admin merchant_id ni .env ga qo'yishi kerak."
+        return None, (
+            "⚠️ TSPay merchant ID sozlanmagan.\n\n"
+            "Admin Render Environment bo'limiga quyidagini qo'shishi kerak:\n"
+            "TSPAY_MERCHANT_ID=mer_xxxxxx"
+        )
     amount = payment_amount()
     order_id = make_order_id(user_id)
     payload = {
@@ -456,9 +460,9 @@ async def tspay_create_transaction(user_id):
             async with session.post(TSPAY_API_URL + "/", json=payload, timeout=20) as resp:
                 data = await resp.json(content_type=None)
                 if resp.status != 200:
-                    return None, data.get("detail", f"TSPay xatosi: HTTP {resp.status}")
+                    return None, f"⚠️ TSPay javobi: {data.get('detail', f'HTTP {resp.status}')}"
     except Exception as exc:
-        return None, f"TSPay bilan ulanishda xato: {exc}"
+        return None, f"⚠️ TSPay bilan ulanishda xato: {exc}"
 
     all_payments = payments()
     payment = all_payments.pop(order_key, None) or find_payment_by_order(order_id)[1] or {}
@@ -487,10 +491,10 @@ async def tspay_get_status(cheque_id):
             async with session.get(f"{TSPAY_API_URL}/cheque/{cheque_id}", timeout=20) as resp:
                 data = await resp.json(content_type=None)
                 if resp.status != 200:
-                    return None, data.get("detail", f"TSPay xatosi: HTTP {resp.status}")
+                    return None, f"⚠️ TSPay javobi: {data.get('detail', f'HTTP {resp.status}')}"
                 return data, ""
     except Exception as exc:
-        return None, f"TSPay bilan ulanishda xato: {exc}"
+        return None, f"⚠️ TSPay bilan ulanishda xato: {exc}"
 
 
 def apply_paid_payment(payment, status_data=None):
@@ -524,21 +528,22 @@ async def check_and_apply_payment(cheque_id):
     all_payments = payments()
     payment = all_payments.get(cheque_id)
     if not payment:
-        return None, "To'lov topilmadi."
+        return None, "❌ To'lov topilmadi."
     status_data, error = await tspay_get_status(cheque_id)
     if error:
         return payment, error
     status = status_data.get("status")
     if status in {"success", "completed"}:
         apply_paid_payment(payment, status_data)
-        return payments().get(cheque_id, payment), "To'lov tasdiqlandi. Sizga +1 ovoz qo'shildi."
+        return payments().get(cheque_id, payment), "✅ To'lov tasdiqlandi!\n\nSizga +1 ovoz qo'shildi."
     if status in {"failed", "canceled"}:
         payment["status"] = status
         payment["status_response"] = status_data
         all_payments[cheque_id] = payment
         save_payments(all_payments)
-        return payment, f"To'lov holati: {status}."
-    return payment, "To'lov hali kutilmoqda."
+        labels = {"failed": "muvaffaqiyatsiz", "canceled": "bekor qilingan"}
+        return payment, f"❌ To'lov {labels.get(status, status)}."
+    return payment, "⏳ To'lov hali kutilmoqda.\n\nAgar to'lov qilgan bo'lsangiz, birozdan keyin yana tekshiring."
 
 
 async def refresh_pending_payments(bot):
@@ -940,10 +945,10 @@ async def start_konkurs_bot():
         user = message_or_call.from_user
         target = message_or_call.message if isinstance(message_or_call, types.CallbackQuery) else message_or_call
         if settings().get("status") == "paused":
-            await target.answer("Konkurs vaqtincha pauzada.")
+            await target.answer("⏸ Konkurs vaqtincha pauzada.")
             return
         if not await is_subscribed(bot, user.id):
-            await target.answer("Avval kanalga obuna bo'ling, keyin to'lov qiling.", reply_markup=sub_kb())
+            await target.answer("🔔 Avval kanalga obuna bo'ling, keyin ovoz sotib oling.", reply_markup=sub_kb())
             return
         ensure_user_record(user)
         ok, info = await confirm_subscription(bot, user)
@@ -952,11 +957,13 @@ async def start_konkurs_bot():
             return
         payment, error = await tspay_create_transaction(user.id)
         if error:
-            await target.answer(f"To'lov yaratilmadi: {error}")
+            await target.answer(f"❌ To'lov yaratilmadi\n\n{error}")
             return
         await target.answer(
-            f"To'lov summasi: {payment['amount']:,} so'm\n"
-            "To'lovdan keyin 'To'lovni tekshirish' tugmasini bosing.",
+            "💳 Ovoz sotib olish\n\n"
+            f"💵 Summa: {payment['amount']:,} so'm\n"
+            "🎯 Natija: +1 ovoz\n\n"
+            "To'lovni yakunlagach pastdagi tekshirish tugmasini bosing.",
             reply_markup=payment_kb(payment),
         )
 
@@ -964,7 +971,7 @@ async def start_konkurs_bot():
         pending = user_pending_payments(message_or_call.from_user.id)
         target = message_or_call.message if isinstance(message_or_call, types.CallbackQuery) else message_or_call
         if not pending:
-            await target.answer("Sizda kutilayotgan to'lov topilmadi. Avval to'lov yarating.")
+            await target.answer("ℹ️ Sizda kutilayotgan to'lov yo'q.\n\nAvval 💳 Ovoz sotib olish tugmasini bosing.")
             return
         pending.sort(key=lambda x: x.get("created_at", ""), reverse=True)
         _, text = await check_and_apply_payment(pending[0]["cheque_id"])
@@ -1055,11 +1062,11 @@ async def start_konkurs_bot():
     async def menu_rules(message: types.Message):
         await show_rules(message)
 
-    @dp.message(F.text.in_({"To'lov qilish", "Tolov qilish"}))
+    @dp.message(F.text.in_({"💳 Ovoz sotib olish", "To'lov qilish", "Tolov qilish"}))
     async def menu_payment(message: types.Message):
         await start_payment(message)
 
-    @dp.message(F.text.in_({"To'lovni tekshirish", "Tolovni tekshirish"}))
+    @dp.message(F.text.in_({"✅ To'lovni tekshirish", "To'lovni tekshirish", "Tolovni tekshirish"}))
     async def menu_payment_check(message: types.Message):
         await check_last_payment(message)
 
@@ -1097,20 +1104,27 @@ async def start_konkurs_bot():
             await message.answer("➕ Format: user_id +5 yoki @username -2")
         elif action == "payment_amount":
             await state.set_state(AdminSt.payment_amount)
-            await message.answer(f"Hozirgi narx: {payment_amount():,} so'm\nYangi narxni yuboring. Masalan: 5000")
+            await message.answer(
+                "💳 To'lov narxi\n\n"
+                f"Joriy narx: {payment_amount():,} so'm\n"
+                "Yangi narxni raqam bilan yuboring.\n\n"
+                "Masalan: 5000"
+            )
         elif action == "balance":
             s = settings()
             paid_count = sum(1 for p in payments().values() if p.get("status") in {"success", "completed"} or p.get("applied"))
             pending_count = sum(1 for p in payments().values() if p.get("status") == "pending")
             await message.answer(
-                f"Balans\n\nUmumiy tushum: {int(s.get('total_balance', 0) or 0):,} so'm\n"
-                f"To'langan transactionlar: {paid_count}\nKutilayotgan: {pending_count}\n"
-                f"1 ovoz narxi: {payment_amount():,} so'm",
+                "💰 Balans\n\n"
+                f"💵 Umumiy tushum: {int(s.get('total_balance', 0) or 0):,} so'm\n"
+                f"✅ To'langanlar: {paid_count}\n"
+                f"⏳ Kutilayotganlar: {pending_count}\n"
+                f"🎯 1 ovoz narxi: {payment_amount():,} so'm",
                 reply_markup=admin_kb(),
             )
         elif action == "add_votes":
             await state.set_state(AdminSt.add_votes_user)
-            await message.answer("Ovoz qo'shish uchun user ID yoki @username yuboring.")
+            await message.answer("➕ Qo'lda ovoz qo'shish\n\nUser ID yoki @username yuboring.")
         elif action == "post":
             await message.answer(f"📝 Tayyor post:\n\n{contest_post_text()}", reply_markup=admin_kb())
         elif action == "daily_top":
@@ -1163,9 +1177,12 @@ async def start_konkurs_bot():
         "🛠 Admin": "admin",
     }
 
-    @dp.message(F.text.in_({"To'lov narxi", "Balans", "Qo'lda ovoz qo'shish"}))
+    @dp.message(F.text.in_({"💳 To'lov narxi", "💰 Balans", "➕ Qo'lda ovoz qo'shish", "To'lov narxi", "Balans", "Qo'lda ovoz qo'shish"}))
     async def payment_admin_buttons(message: types.Message, state: FSMContext):
         actions = {
+            "💳 To'lov narxi": "payment_amount",
+            "💰 Balans": "balance",
+            "➕ Qo'lda ovoz qo'shish": "add_votes",
             "To'lov narxi": "payment_amount",
             "Balans": "balance",
             "Qo'lda ovoz qo'shish": "add_votes",
@@ -1327,20 +1344,30 @@ async def start_konkurs_bot():
     async def set_payment_amount(message: types.Message, state: FSMContext):
         if not is_admin(message.from_user.id):
             return
+        if message.text in {"💰 Balans", "Balans", "➕ Qo'lda ovoz qo'shish", "Qo'lda ovoz qo'shish"}:
+            await state.clear()
+            actions = {
+                "💰 Balans": "balance",
+                "Balans": "balance",
+                "➕ Qo'lda ovoz qo'shish": "add_votes",
+                "Qo'lda ovoz qo'shish": "add_votes",
+            }
+            await open_admin_action(message, state, actions[message.text])
+            return
         raw = (message.text or "").replace(" ", "").replace(",", "")
         try:
             amount = int(raw)
         except ValueError:
-            await message.answer("Narx noto'g'ri. Masalan: 5000")
+            await message.answer("⚠️ Narx noto'g'ri.\n\nMasalan: 5000")
             return
         if amount < 1000 or amount > 200000000:
-            await message.answer("Narx 1000 dan 200000000 so'mgacha bo'lishi kerak.")
+            await message.answer("⚠️ Narx 1,000 dan 200,000,000 so'mgacha bo'lishi kerak.")
             return
         s = settings()
         s["payment_amount"] = amount
         save_json(SETTINGS_F, s)
         await state.clear()
-        await message.answer(f"To'lov narxi saqlandi: {amount:,} so'm", reply_markup=admin_kb())
+        await message.answer(f"✅ To'lov narxi saqlandi\n\n💳 Yangi narx: {amount:,} so'm", reply_markup=admin_kb())
 
     @dp.message(AdminSt.add_votes_user)
     async def add_votes_user(message: types.Message, state: FSMContext):
@@ -1348,11 +1375,15 @@ async def start_konkurs_bot():
             return
         uid, item = find_user_by_query(message.text)
         if not item:
-            await message.answer("User topilmadi. ID yoki @username tekshiring.")
+            await message.answer("❌ User topilmadi.\n\nID yoki @username tekshiring.")
             return
         await state.update_data(add_votes_uid=uid)
         await state.set_state(AdminSt.add_votes_count)
-        await message.answer(f"User: {html.escape(user_title(item))}\nNechta ovoz qo'shilsin? Masalan: 10")
+        await message.answer(
+            f"👤 User: {html.escape(user_title(item))}\n"
+            f"🎯 Hozirgi ovoz: {ref_count(item)}\n\n"
+            "Nechta ovoz qo'shilsin?\nMasalan: 10"
+        )
 
     @dp.message(AdminSt.add_votes_count)
     async def add_votes_count(message: types.Message, state: FSMContext):
@@ -1361,10 +1392,10 @@ async def start_konkurs_bot():
         try:
             count = int((message.text or "").strip())
         except ValueError:
-            await message.answer("Ovoz soni noto'g'ri. Masalan: 10")
+            await message.answer("⚠️ Ovoz soni noto'g'ri.\n\nMasalan: 10")
             return
         if count <= 0:
-            await message.answer("Ovoz soni 0 dan katta bo'lishi kerak.")
+            await message.answer("⚠️ Ovoz soni 0 dan katta bo'lishi kerak.")
             return
         state_data = await state.get_data()
         uid = state_data.get("add_votes_uid")
@@ -1372,14 +1403,17 @@ async def start_konkurs_bot():
         item = data.get(str(uid))
         if not item:
             await state.clear()
-            await message.answer("User topilmadi.", reply_markup=admin_kb())
+            await message.answer("❌ User topilmadi.", reply_markup=admin_kb())
             return
         item["manual_refs"] = int(item.get("manual_refs", 0) or 0) + count
         data[str(uid)] = item
         save_users(data)
         await state.clear()
         await message.answer(
-            f"{html.escape(user_title(item))} uchun +{count} ovoz qo'shildi.\nJami ovoz: {ref_count(item)}",
+            f"✅ Ovoz qo'shildi\n\n"
+            f"👤 User: {html.escape(user_title(item))}\n"
+            f"➕ Qo'shildi: {count}\n"
+            f"🎯 Jami ovoz: {ref_count(item)}",
             reply_markup=admin_kb(),
         )
 
