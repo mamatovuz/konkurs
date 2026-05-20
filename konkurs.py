@@ -375,7 +375,14 @@ def payment_amount():
 
 
 def make_order_id(user_id):
-    return int(f"{int(time.time())}{str(user_id)[-4:]}{random.randint(10, 99)}")
+    return int(f"{user_id}{random.randint(1000, 9999)}")
+
+
+def user_id_from_order_id(order_id):
+    try:
+        return str(int(order_id) // 10000)
+    except Exception:
+        return ""
 
 
 def user_pending_payments(user_id):
@@ -404,6 +411,34 @@ def find_payment(cheque_id=None, order_id=None):
     if order_id is not None:
         return find_payment_by_order(order_id)
     return None, None
+
+
+def restore_payment_from_order(order_id, amount, cheque_id=""):
+    uid = user_id_from_order_id(order_id)
+    if not uid:
+        return None
+    item = users().get(uid)
+    if not item:
+        return None
+    payment = {
+        "user_id": uid,
+        "amount": int(amount),
+        "votes": 1,
+        "order_id": int(order_id),
+        "cheque_id": cheque_id or "",
+        "transaction_id": "",
+        "payment_url": "",
+        "click_pay_url": "",
+        "status": "pending",
+        "created_at": datetime.now().isoformat(),
+        "paid_at": "",
+        "applied": False,
+        "restored_from_webhook": True,
+    }
+    all_payments = payments()
+    all_payments[cheque_id or f"order:{order_id}"] = payment
+    save_payments(all_payments)
+    return payment
 
 
 def payment_kb(payment):
@@ -604,12 +639,17 @@ async def handle_tspay_webhook(request):
 
     if method == "checkPerform":
         if not payment:
+            payment = restore_payment_from_order(order_id, amount, cheque_id)
+        if not payment:
             return web.json_response({"allow": False, "reason": "Buyurtma topilmadi"})
         if int(payment.get("amount", 0) or 0) != amount:
             return web.json_response({"allow": False, "reason": "Summa mos kelmadi"})
         return web.json_response({"allow": True, "additional": {"user_id": payment.get("user_id"), "votes": payment.get("votes", 1)}})
 
     if method == "createTransaction":
+        if not payment:
+            payment = restore_payment_from_order(order_id, amount, cheque_id)
+            key = cheque_id or f"order:{order_id}"
         if not payment:
             return web.json_response({"success": False, "reason": "Buyurtma topilmadi"})
         if int(payment.get("amount", 0) or 0) != amount:
@@ -625,6 +665,8 @@ async def handle_tspay_webhook(request):
         return web.json_response({"success": True, "transaction_id": str(payment.get("order_id"))})
 
     if method == "performTransaction":
+        if not payment:
+            payment = restore_payment_from_order(order_id, amount, cheque_id)
         if not payment:
             return web.json_response({"success": False, "reason": "Transaction topilmadi"})
         if cheque_id:
