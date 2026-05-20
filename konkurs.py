@@ -185,7 +185,7 @@ def join_url():
 
 def menu_kb(admin=False):
     keyboard = [
-        [KeyboardButton(text="💳 Ovoz sotib olish"), KeyboardButton(text="✅ To'lovni tekshirish")],
+        [KeyboardButton(text="💳 Konkursga qatnashish"), KeyboardButton(text="✅ To'lovni tekshirish")],
         [KeyboardButton(text="🔗 Mening havolam"), KeyboardButton(text="👥 Referallarim")],
         [KeyboardButton(text="🎁 Sovg'a"), KeyboardButton(text="🏆 Reyting")],
         [KeyboardButton(text="ℹ️ Qoidalar")],
@@ -201,7 +201,7 @@ def menu_kb(admin=False):
 
 def menu_inline_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 Ovoz sotib olish", callback_data="buy_vote")],
+        [InlineKeyboardButton(text="💳 Konkursga qatnashish", callback_data="buy_vote")],
         [
             InlineKeyboardButton(text="🔗 Mening havolam", callback_data="my_link"),
             InlineKeyboardButton(text="👥 Referallarim", callback_data="my_refs"),
@@ -300,6 +300,8 @@ async def register_user(message, inviter_id=None):
         data[uid]["inviter_id"] = str(inviter_id)
     data[uid].setdefault("manual_refs", 0)
     data[uid].setdefault("paid_votes", 0)
+    data[uid].setdefault("paid", False)
+    data[uid].setdefault("paid_at", "")
     save_users(data)
 
 
@@ -317,12 +319,20 @@ def ensure_user_record(user):
         "referrals": [],
         "manual_refs": 0,
         "paid_votes": 0,
+        "paid": False,
+        "paid_at": "",
     })
     data[uid]["username"] = user.username or ""
     data[uid]["full_name"] = user.full_name or ""
     data[uid].setdefault("manual_refs", 0)
     data[uid].setdefault("paid_votes", 0)
+    data[uid].setdefault("paid", False)
+    data[uid].setdefault("paid_at", "")
     save_users(data)
+
+
+def has_paid(item):
+    return bool(item.get("paid") or int(item.get("paid_votes", 0) or 0) > 0)
 
 
 async def confirm_subscription(bot, user):
@@ -337,29 +347,15 @@ async def confirm_subscription(bot, user):
     if not ok:
         return False, "Siz hali kanalga obuna bo'lmagansiz."
 
-    first_sub = not item.get("subscribed")
     item["subscribed"] = True
-    inviter_id = item.get("inviter_id")
-    inviter_name = ""
-    if first_sub and inviter_id and inviter_id in data:
-        inviter = data[inviter_id]
-        refs = inviter.setdefault("referrals", [])
-        if uid not in refs:
-            refs.append(uid)
-            try:
-                await bot.send_message(
-                    int(inviter_id),
-                    f"Yangi referal qo'shildi.\nJami: {len(refs) + int(inviter.get('manual_refs', 0) or 0)} ta",
-                )
-            except Exception:
-                pass
-        inviter_name = user_title(inviter)
     save_users(data)
-    return True, inviter_name
+    inviter_id = item.get("inviter_id")
+    inviter = data.get(inviter_id, {}) if inviter_id else {}
+    return True, user_title(inviter) if inviter else ""
 
 
 def top_users(limit=10):
-    items = [u for u in users().values() if u.get("subscribed") and not u.get("blocked") and ref_count(u) > 0]
+    items = [u for u in users().values() if u.get("subscribed") and not u.get("blocked") and has_paid(u)]
     items.sort(key=ref_count, reverse=True)
     return items[:limit]
 
@@ -368,7 +364,6 @@ def ref_count(item):
     return (
         len(item.get("referrals", []))
         + int(item.get("manual_refs", 0) or 0)
-        + int(item.get("paid_votes", 0) or 0)
     )
 
 
@@ -505,7 +500,17 @@ def apply_paid_payment(payment, status_data=None):
     item = data.get(uid)
     if not item:
         return False
-    item["paid_votes"] = int(item.get("paid_votes", 0) or 0) + int(payment.get("votes", 1) or 1)
+    already_paid = has_paid(item)
+    item["paid"] = True
+    item["paid_at"] = datetime.now().isoformat()
+    if not already_paid:
+        inviter_id = item.get("inviter_id")
+        if inviter_id and inviter_id in data and inviter_id != uid:
+            inviter = data[inviter_id]
+            refs = inviter.setdefault("referrals", [])
+            if uid not in refs:
+                refs.append(uid)
+                data[inviter_id] = inviter
     data[uid] = item
     save_users(data)
 
@@ -535,7 +540,7 @@ async def check_and_apply_payment(cheque_id):
     status = status_data.get("status")
     if status in {"success", "completed"}:
         apply_paid_payment(payment, status_data)
-        return payments().get(cheque_id, payment), "✅ To'lov tasdiqlandi!\n\nSizga +1 ovoz qo'shildi."
+        return payments().get(cheque_id, payment), "✅ To'lov tasdiqlandi!\n\nSiz konkurs ishtirokchisiga aylandingiz. Endi maxsus havolangizni ulashishingiz mumkin."
     if status in {"failed", "canceled"}:
         payment["status"] = status
         payment["status_response"] = status_data
@@ -655,12 +660,12 @@ async def draw_winner(bot, manual=False):
     for uid, item in data.items():
         if item.get("blocked") or not item.get("subscribed"):
             continue
+        if not has_paid(item):
+            continue
         if not await is_subscribed(bot, int(uid)):
             item["subscribed"] = False
             continue
-        chance = ref_count(item)
-        if chance <= 0:
-            continue
+        chance = ref_count(item) + 1
         pool.extend([uid] * chance)
     save_users(data)
     if not pool:
@@ -765,9 +770,9 @@ def user_info_text(uid, item):
         f"Username: @{item.get('username') or '-'}\n"
         f"ID: <code>{uid}</code>\n"
         f"Obuna: {'ha' if item.get('subscribed') else 'yoq'}\n"
+        f"To'lov: {'ha' if has_paid(item) else 'yoq'}\n"
         f"Blok: {'ha' if item.get('blocked') else 'yoq'}\n"
-        f"Ovozlar: {ref_count(item)}\n"
-        f"Pullik ovoz: {int(item.get('paid_votes', 0) or 0)}\n"
+        f"Referallar: {len(item.get('referrals', []))}\n"
         f"Qo'lda qo'shilgan: {int(item.get('manual_refs', 0) or 0)}\n"
         f"Inviter: {html.escape(user_title(inviter)) if inviter else inviter_id}"
     )
@@ -859,6 +864,15 @@ async def start_konkurs_bot():
             if not ok:
                 await message.answer(info, reply_markup=sub_kb())
                 return
+            item = users().get(str(message.from_user.id), {})
+            if not has_paid(item):
+                await message.answer(
+                    "✅ Obuna tasdiqlandi.\n\n"
+                    f"💳 Konkursda qatnashish uchun {payment_amount():,} so'm to'lov qiling.\n"
+                    "To'lovdan keyin sizga maxsus havola ochiladi.",
+                    reply_markup=menu_kb(is_admin(message.from_user.id)),
+                )
+                return
             joined_text = (
                 f"✅ Siz konkursga {html.escape(info)} havolasi orqali qo'shildingiz."
                 if info else
@@ -883,6 +897,17 @@ async def start_konkurs_bot():
 
     async def show_my_link(message_or_call):
         user_id = message_or_call.from_user.id
+        item = users().get(str(user_id), {})
+        if not has_paid(item):
+            text = (
+                "💳 Maxsus havola to'lovdan keyin ochiladi.\n\n"
+                f"Konkursga qatnashish narxi: {payment_amount():,} so'm."
+            )
+            if isinstance(message_or_call, types.CallbackQuery):
+                await message_or_call.message.answer(text)
+            else:
+                await message_or_call.answer(text)
+            return
         me = await bot.get_me()
         link = f"https://t.me/{me.username}?start={user_id}"
         share = f"https://t.me/share/url?url={link}&text=Konkursda qatnashing 🎁"
@@ -898,7 +923,11 @@ async def start_konkurs_bot():
     async def show_refs(message_or_call):
         item = users().get(str(message_or_call.from_user.id), {})
         count = ref_count(item)
-        text = f"👥 Siz taklif qilgan odamlar: {count} ta" if count else "👥 Siz hali hech kimni taklif qilmagansiz."
+        text = (
+            f"👥 To'lov qilgan referallaringiz: {count} ta"
+            if count else
+            "👥 Hali to'lov qilgan referalingiz yo'q.\n\nHavolangiz orqali kirgan odam to'lov qilgandan keyin hisoblanadi."
+        )
         if isinstance(message_or_call, types.CallbackQuery):
             await message_or_call.message.answer(text)
         else:
@@ -932,9 +961,10 @@ async def start_konkurs_bot():
         text = (
             "ℹ️ Qoidalar:\n\n"
             "1. Kanalga obuna bo'ling.\n"
-            "2. Maxsus havolangizni do'stlarga yuboring.\n"
-            "3. Har bir tasdiqlangan referal +1 imkoniyat beradi.\n"
-            "4. Konkurs oxirida kanalda bo'lmaganlar chiqariladi."
+            f"2. Konkursga qatnashish uchun {payment_amount():,} so'm to'lov qiling.\n"
+            "3. To'lovdan keyin maxsus havolangiz ochiladi.\n"
+            "4. Havola orqali kirgan odam to'lov qilgandan keyingina referal hisoblanadi.\n"
+            "5. Konkurs oxirida kanalda bo'lmaganlar chiqariladi."
         )
         if isinstance(message_or_call, types.CallbackQuery):
             await message_or_call.message.answer(text)
@@ -948,21 +978,29 @@ async def start_konkurs_bot():
             await target.answer("⏸ Konkurs vaqtincha pauzada.")
             return
         if not await is_subscribed(bot, user.id):
-            await target.answer("🔔 Avval kanalga obuna bo'ling, keyin ovoz sotib oling.", reply_markup=sub_kb())
+            await target.answer("🔔 Avval kanalga obuna bo'ling, keyin konkursga qatnashish to'lovini qiling.", reply_markup=sub_kb())
             return
         ensure_user_record(user)
         ok, info = await confirm_subscription(bot, user)
         if not ok:
             await target.answer(info, reply_markup=sub_kb())
             return
+        item = users().get(str(user.id), {})
+        if has_paid(item):
+            await target.answer(
+                "✅ Siz allaqachon konkurs ishtirokchisisiz.\n\n"
+                "Maxsus havolangizni olib do'stlaringizga yuborishingiz mumkin.",
+                reply_markup=menu_kb(is_admin(user.id)),
+            )
+            return
         payment, error = await tspay_create_transaction(user.id)
         if error:
             await target.answer(f"❌ To'lov yaratilmadi\n\n{error}")
             return
         await target.answer(
-            "💳 Ovoz sotib olish\n\n"
+            "💳 Konkursga qatnashish\n\n"
             f"💵 Summa: {payment['amount']:,} so'm\n"
-            "🎯 Natija: +1 ovoz\n\n"
+            "🎯 Natija: konkurs ishtirokchisi bo'lasiz\n\n"
             "To'lovni yakunlagach pastdagi tekshirish tugmasini bosing.",
             reply_markup=payment_kb(payment),
         )
@@ -971,11 +1009,18 @@ async def start_konkurs_bot():
         pending = user_pending_payments(message_or_call.from_user.id)
         target = message_or_call.message if isinstance(message_or_call, types.CallbackQuery) else message_or_call
         if not pending:
-            await target.answer("ℹ️ Sizda kutilayotgan to'lov yo'q.\n\nAvval 💳 Ovoz sotib olish tugmasini bosing.")
+            item = users().get(str(message_or_call.from_user.id), {})
+            if has_paid(item):
+                await target.answer("✅ Siz konkurs ishtirokchisisiz.\n\nMaxsus havolangizdan foydalanishingiz mumkin.")
+                return
+            await target.answer("ℹ️ Sizda kutilayotgan to'lov yo'q.\n\nAvval 💳 Konkursga qatnashish tugmasini bosing.")
             return
         pending.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-        _, text = await check_and_apply_payment(pending[0]["cheque_id"])
-        await target.answer(text)
+        payment, text = await check_and_apply_payment(pending[0]["cheque_id"])
+        await target.answer(
+            text,
+            reply_markup=menu_kb(is_admin(message_or_call.from_user.id)) if payment and payment.get("applied") else None,
+        )
 
     @dp.callback_query(F.data == "check_sub")
     async def check_sub(call: types.CallbackQuery):
@@ -985,6 +1030,16 @@ async def start_konkurs_bot():
         ok, info = await confirm_subscription(bot, call.from_user)
         if not ok:
             await call.answer(info, show_alert=True)
+            return
+        item = users().get(str(call.from_user.id), {})
+        if not has_paid(item):
+            await call.message.answer(
+                "✅ Obuna tasdiqlandi.\n\n"
+                f"💳 Konkursda qatnashish uchun {payment_amount():,} so'm to'lov qiling.\n"
+                "To'lovdan keyin maxsus havolangiz ochiladi.",
+                reply_markup=menu_kb(is_admin(call.from_user.id)),
+            )
+            await call.answer()
             return
         if info:
             await call.message.answer(
@@ -1033,8 +1088,11 @@ async def start_konkurs_bot():
     @dp.callback_query(F.data.startswith("check_pay:"))
     async def check_payment_callback(call: types.CallbackQuery):
         cheque_id = call.data.split(":", 1)[1]
-        _, text = await check_and_apply_payment(cheque_id)
-        await call.message.answer(text)
+        payment, text = await check_and_apply_payment(cheque_id)
+        await call.message.answer(
+            text,
+            reply_markup=menu_kb(is_admin(call.from_user.id)) if payment and payment.get("applied") else None,
+        )
         await call.answer()
 
     @dp.callback_query(F.data == "back_menu")
@@ -1062,7 +1120,7 @@ async def start_konkurs_bot():
     async def menu_rules(message: types.Message):
         await show_rules(message)
 
-    @dp.message(F.text.in_({"💳 Ovoz sotib olish", "To'lov qilish", "Tolov qilish"}))
+    @dp.message(F.text.in_({"💳 Konkursga qatnashish", "💳 Ovoz sotib olish", "To'lov qilish", "Tolov qilish"}))
     async def menu_payment(message: types.Message):
         await start_payment(message)
 
@@ -1119,7 +1177,7 @@ async def start_konkurs_bot():
                 f"💵 Umumiy tushum: {int(s.get('total_balance', 0) or 0):,} so'm\n"
                 f"✅ To'langanlar: {paid_count}\n"
                 f"⏳ Kutilayotganlar: {pending_count}\n"
-                f"🎯 1 ovoz narxi: {payment_amount():,} so'm",
+                f"🎯 Qatnashish narxi: {payment_amount():,} so'm",
                 reply_markup=admin_kb(),
             )
         elif action == "add_votes":
@@ -1142,9 +1200,10 @@ async def start_konkurs_bot():
             data = users()
             total = len(data)
             subscribed = sum(1 for u in data.values() if u.get("subscribed"))
+            paid = sum(1 for u in data.values() if has_paid(u))
             refs = sum(ref_count(u) for u in data.values())
             await message.answer(
-                f"📊 Statistika\n\nJami users: {total}\nObuna bo'lganlar: {subscribed}\nReferallar: {refs}\nStatus: {settings().get('status')}",
+                f"📊 Statistika\n\nJami users: {total}\nObuna bo'lganlar: {subscribed}\nIshtirokchilar: {paid}\nReferallar: {refs}\nStatus: {settings().get('status')}",
                 reply_markup=admin_kb(),
             )
         elif action == "broadcast":
@@ -1260,9 +1319,10 @@ async def start_konkurs_bot():
             data = users()
             total = len(data)
             subscribed = sum(1 for u in data.values() if u.get("subscribed"))
-            refs = sum(len(u.get("referrals", [])) for u in data.values())
+            paid = sum(1 for u in data.values() if has_paid(u))
+            refs = sum(ref_count(u) for u in data.values())
             await call.message.answer(
-                f"Statistika\n\nJami users: {total}\nObuna bo'lganlar: {subscribed}\nReferallar: {refs}\nStatus: {settings().get('status')}",
+                f"Statistika\n\nJami users: {total}\nObuna bo'lganlar: {subscribed}\nIshtirokchilar: {paid}\nReferallar: {refs}\nStatus: {settings().get('status')}",
                 reply_markup=admin_kb(),
             )
         elif action == "a_broadcast":
